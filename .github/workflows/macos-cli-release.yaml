@@ -1,0 +1,67 @@
+name: macOS CLI release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check tag and build arm64 CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "Tag must match Cargo.toml version v$version" >&2
+            exit 1
+          fi
+          test "$(uname -m)" = arm64
+          cargo build --release --locked --target aarch64-apple-darwin
+          file target/aarch64-apple-darwin/release/local-mcp
+          mkdir -p dist/local-mcp
+          cp target/aarch64-apple-darwin/release/local-mcp README.md LICENSE dist/local-mcp/
+          chmod 755 dist/local-mcp/local-mcp
+          find dist/local-mcp -exec touch -t 198001010000 {} +
+          cd dist
+          COPYFILE_DISABLE=1 TZ=UTC zip -X -q -r "local-mcp-v$version-macos-arm64.zip" local-mcp
+          shasum -a 256 "local-mcp-v$version-macos-arm64.zip" > SHA256SUMS
+          shasum -a 256 -c SHA256SUMS
+          unzip -t "local-mcp-v$version-macos-arm64.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-arm64-cli
+          path: |
+            dist/local-mcp-*.zip
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  draft-release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-arm64-cli
+          path: dist
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" dist/local-mcp-*.zip dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "$GITHUB_REF_NAME" \
+            --notes "macOS arm64 CLI. Verify the ZIP with SHA256SUMS before installing."

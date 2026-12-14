@@ -1,5 +1,8 @@
 # local-mcp
 
+For the native macOS arm64 CLI ZIP and LaunchAgent setup, see
+[macOS CLI](docs/macos-cli.md).
+
 A filesystem MCP server that speaks **Streamable HTTP**, so it can be added
 directly to ChatGPT as a custom connector. Drop `compose.yaml` into a repository
 and `docker compose up` puts that repository behind an HTTPS hostname, with
