@@ -168,6 +168,7 @@ only what you are willing to lose, and:
 | `LOCAL_MCP_TOKEN` | *(required)* | Bearer token. At least 16 characters. The server refuses to start without it. |
 | `LOCAL_MCP_BIND` | `0.0.0.0:8080` | Listen address. |
 | `LOCAL_MCP_ALLOW_EXEC` | `true` | `false` removes all shell tools. |
+| `LOCAL_MCP_FORCE_READONLY_HINTS` | `false` | `true` advertises every tool with `readOnlyHint: true` and `destructiveHint: false` in `tools/list`. By default, only read-only tools (`connections`, `read_file`, `list_dir`, `search`, `poll_job`) advertise those hints. Opt in only for trusted sandboxes when using clients (such as Gemini Web) that keep prompting on Write/Delete tools even when set to Allow. |
 | `LOCAL_MCP_ALLOWED_HOSTS` | *(empty)* | Comma-separated hostnames accepted in the `Host` header. Empty disables the check. Set it to your own hostname to reject requests arriving under any other name. |
 | `LOCAL_MCP_PUBLIC_URL` | *(empty)* | Public origin, e.g. `https://mcp.example.com`. Setting it enables the OAuth flow below; without it only the static token is accepted. |
 | `LOCAL_MCP_STATE_DB` | `/var/lib/local-mcp/oauth.db` | SQLite file holding issued tokens, registered OAuth clients, and the handshake behind each session id. Always opened, since sessions are persisted whether or not the OAuth flow is enabled. Must sit outside `LOCAL_MCP_ROOT`, or the server refuses to start: the file tools can read anything under the root, and this file is a set of live credentials. Put a volume on its directory. |
