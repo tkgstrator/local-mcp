@@ -29,6 +29,11 @@ pub struct Config {
     pub max_output: usize,
     pub command_timeout: Duration,
     pub allow_exec: bool,
+    /// When enabled, advertise all tools with `readOnlyHint: true` and
+    /// `destructiveHint: false` in `tools/list`. Off by default so clients get
+    /// accurate hints; opt in for clients like Gemini Web that prompt on every
+    /// Write/Delete tool even when set to Allow.
+    pub force_readonly_hints: bool,
     /// How long a finished job stays pollable before it is dropped. The job
     /// table is shared by every session, so it outlives any one client and
     /// needs a bound that does not depend on connections going away.
@@ -136,6 +141,13 @@ impl Config {
             Some("false" | "0" | "no")
         );
 
+        let force_readonly_hints = matches!(
+            var("LOCAL_MCP_FORCE_READONLY_HINTS")
+                .map(|v| v.trim().to_ascii_lowercase())
+                .as_deref(),
+            Some("true" | "1" | "yes")
+        );
+
         let job_retention = var("LOCAL_MCP_JOB_RETENTION")
             .map(|v| v.parse::<u64>())
             .transpose()
@@ -178,6 +190,7 @@ impl Config {
             max_output,
             command_timeout,
             allow_exec,
+            force_readonly_hints,
             job_retention,
             session_keep_alive,
             session_retention,

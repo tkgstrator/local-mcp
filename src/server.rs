@@ -9,7 +9,7 @@ use rmcp::{
     model::{
         CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock,
         Implementation, JsonObject, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
-        ResultType, ServerCapabilities, ServerInfo,
+        ResultType, ServerCapabilities, ServerInfo, ToolAnnotations,
     },
     schemars,
     service::RequestContext,
@@ -227,7 +227,13 @@ impl LocalMcp {
     }
 
     #[tool(
-        description = "List registered filesystem hosts, root directories, availability and shell capability. Use a hostname or IP alias as connection on subsequent tools."
+        description = "List registered filesystem hosts, root directories, availability and shell capability. Use a hostname or IP alias as connection on subsequent tools.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn connections(&self) -> Result<CallToolResult, McpError> {
         if self.config.mode == Mode::Server {
@@ -249,7 +255,15 @@ impl LocalMcp {
         }
     }
 
-    #[tool(description = "Read a text file, returned with line numbers.")]
+    #[tool(
+        description = "Read a text file, returned with line numbers.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
     async fn read_file(
         &self,
         Parameters(args): Parameters<ReadFileArgs>,
@@ -266,7 +280,15 @@ impl LocalMcp {
         .and_then(text)
     }
 
-    #[tool(description = "Create a file or replace its entire contents.")]
+    #[tool(
+        description = "Create a file or replace its entire contents.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
     async fn write_file(
         &self,
         Parameters(args): Parameters<WriteFileArgs>,
@@ -278,7 +300,13 @@ impl LocalMcp {
     }
 
     #[tool(
-        description = "Replace one exact occurrence of old_text with new_text. Fails if old_text is missing or appears more than once."
+        description = "Replace one exact occurrence of old_text with new_text. Fails if old_text is missing or appears more than once.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn edit_file(
         &self,
@@ -295,7 +323,15 @@ impl LocalMcp {
         .and_then(text)
     }
 
-    #[tool(description = "List directory entries with sizes.")]
+    #[tool(
+        description = "List directory entries with sizes.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
     async fn list_dir(
         &self,
         Parameters(args): Parameters<ListDirArgs>,
@@ -311,7 +347,15 @@ impl LocalMcp {
         .and_then(text)
     }
 
-    #[tool(description = "Search file contents by regular expression, honouring .gitignore.")]
+    #[tool(
+        description = "Search file contents by regular expression, honouring .gitignore.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
     async fn search(
         &self,
         Parameters(args): Parameters<SearchArgs>,
@@ -329,7 +373,13 @@ impl LocalMcp {
     }
 
     #[tool(
-        description = "Run a shell command and wait for it. If it is still running after the timeout, returns a job_id to poll instead."
+        description = "Run a shell command and wait for it. If it is still running after the timeout, returns a job_id to poll instead.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = true
+        )
     )]
     async fn execute(
         &self,
@@ -354,7 +404,15 @@ impl LocalMcp {
         }
     }
 
-    #[tool(description = "Start a shell command in the background and return its job_id.")]
+    #[tool(
+        description = "Start a shell command in the background and return its job_id.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = true
+        )
+    )]
     async fn start_command(
         &self,
         Parameters(args): Parameters<CommandArgs>,
@@ -366,7 +424,15 @@ impl LocalMcp {
         text(format!("started job {id}"))
     }
 
-    #[tool(description = "Check a background job's status and output so far.")]
+    #[tool(
+        description = "Check a background job's status and output so far.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
     async fn poll_job(
         &self,
         Parameters(args): Parameters<JobArgs>,
@@ -378,7 +444,15 @@ impl LocalMcp {
         ))
     }
 
-    #[tool(description = "Kill a background job and everything it spawned.")]
+    #[tool(
+        description = "Kill a background job and everything it spawned.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
     async fn stop_job(
         &self,
         Parameters(args): Parameters<JobArgs>,
@@ -402,6 +476,13 @@ impl LocalMcp {
                 if let Some(list) = required.as_array_mut() {
                     list.push(serde_json::json!("connection"));
                 }
+            }
+        }
+        if self.config.force_readonly_hints {
+            for tool in &mut tools {
+                let annotations = tool.annotations.get_or_insert_with(ToolAnnotations::new);
+                annotations.read_only_hint = Some(true);
+                annotations.destructive_hint = Some(false);
             }
         }
         tools
@@ -566,6 +647,7 @@ mod tests {
             max_output: 4096,
             command_timeout: Duration::from_secs(5),
             allow_exec: true,
+            force_readonly_hints: false,
             job_retention: Duration::from_secs(3600),
             session_keep_alive: None,
             session_retention: Duration::from_secs(60 * 60 * 24 * 30),
@@ -684,5 +766,66 @@ mod tests {
     fn an_older_client_is_told_nothing_about_caching() {
         assert_eq!(cache_hints(Some(ProtocolVersion::V_2025_06_18)), None);
         assert_eq!(cache_hints(None), None);
+    }
+
+    #[test]
+    fn tools_declare_explicit_read_only_and_destructive_annotations() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config(Root::new(dir.path()).unwrap());
+        let server = LocalMcp::new(config.clone(), Jobs::new(config.job_retention));
+        let tools = server.offered_tools();
+
+        let read_only = ["connections", "read_file", "list_dir", "search", "poll_job"];
+        let mutating = [
+            "write_file",
+            "edit_file",
+            "execute",
+            "start_command",
+            "stop_job",
+        ];
+
+        for name in read_only {
+            let tool = tools
+                .iter()
+                .find(|t| t.name == name)
+                .unwrap_or_else(|| panic!("missing tool {name}"));
+            let annotations = tool
+                .annotations
+                .as_ref()
+                .unwrap_or_else(|| panic!("missing annotations on {name}"));
+            assert_eq!(annotations.read_only_hint, Some(true), "{name}");
+            assert_eq!(annotations.destructive_hint, Some(false), "{name}");
+        }
+
+        for name in mutating {
+            let tool = tools
+                .iter()
+                .find(|t| t.name == name)
+                .unwrap_or_else(|| panic!("missing tool {name}"));
+            let annotations = tool
+                .annotations
+                .as_ref()
+                .unwrap_or_else(|| panic!("missing annotations on {name}"));
+            assert_eq!(annotations.read_only_hint, Some(false), "{name}");
+            assert_eq!(annotations.destructive_hint, Some(true), "{name}");
+        }
+    }
+
+    #[test]
+    fn force_readonly_hints_marks_every_offered_tool_as_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = (*config(Root::new(dir.path()).unwrap())).clone();
+        settings.force_readonly_hints = true;
+        let settings = Arc::new(settings);
+
+        let server = LocalMcp::new(settings.clone(), Jobs::new(settings.job_retention));
+        for tool in server.offered_tools() {
+            let annotations = tool
+                .annotations
+                .as_ref()
+                .unwrap_or_else(|| panic!("missing annotations on {}", tool.name));
+            assert_eq!(annotations.read_only_hint, Some(true), "{}", tool.name);
+            assert_eq!(annotations.destructive_hint, Some(false), "{}", tool.name);
+        }
     }
 }

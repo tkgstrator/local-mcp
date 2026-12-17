@@ -15,6 +15,7 @@ services:
       LOCAL_MCP_ALLOWED_HOSTS: ${LOCAL_MCP_SERVER_ALLOWED_HOSTS:-localhost,127.0.0.1}
       LOCAL_MCP_PUBLIC_URL: ${LOCAL_MCP_SERVER_PUBLIC_URL:-}
       LOCAL_MCP_ALLOW_EXEC: ${LOCAL_MCP_SERVER_ALLOW_EXEC:-true}
+      LOCAL_MCP_FORCE_READONLY_HINTS: ${LOCAL_MCP_SERVER_FORCE_READONLY_HINTS:-false}
     volumes:
       - type: bind
         source: ${LOCAL_MCP_CONFIG_DIR:?Set a private config directory outside exposed workspaces}
