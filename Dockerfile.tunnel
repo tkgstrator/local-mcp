@@ -1,13 +1,32 @@
 # Secure MCP Tunnel client, official binary pinned by version and sha256.
 # Changing TUNNEL_VERSION requires updating both hashes below.
-FROM debian:bookworm-slim AS fetch
+#
+# apt runs against cache mounts keyed by distribution and architecture; see the
+# notes at the top of Dockerfile.
+
+# curl and ca-certificates are needed both to fetch the release and at runtime,
+# so they are installed once and shared by both stages.
+FROM debian:bookworm-slim AS base
 ARG TARGETARCH
+ARG TARGETVARIANT
+RUN --mount=type=cache,id=apt-cache-debian-bookworm-${TARGETARCH}${TARGETVARIANT},target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,id=apt-lib-debian-bookworm-${TARGETARCH}${TARGETVARIANT},target=/var/lib/apt,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean \
+ && echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' \
+      > /etc/apt/apt.conf.d/keep-cache \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl
+
+FROM base AS fetch
+ARG TARGETARCH
+ARG TARGETVARIANT
 ARG TUNNEL_VERSION=v0.0.15
 ARG TUNNEL_SHA256_AMD64=8c836dc5d68d68b663d9a5c5b28ff9fa780d9f7a3fffb1c306880b8f32fab5f1
 ARG TUNNEL_SHA256_ARM64=c51bfd883fc22e3445494a03c0179875176564bde470661b308fd83af5d01abb
-RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl unzip \
- && rm -rf /var/lib/apt/lists/*
+RUN --mount=type=cache,id=apt-cache-debian-bookworm-${TARGETARCH}${TARGETVARIANT},target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,id=apt-lib-debian-bookworm-${TARGETARCH}${TARGETVARIANT},target=/var/lib/apt,sharing=locked \
+    apt-get update \
+ && apt-get install -y --no-install-recommends unzip
 WORKDIR /dl
 RUN set -eu; \
     case "${TARGETARCH}" in \
@@ -24,10 +43,7 @@ RUN set -eu; \
     find out -type f \( -iname 'LICENSE*' -o -iname 'NOTICE*' -o -iname 'THIRD*' \) -exec cp {} /dist/licenses/ \;
 
 # Compose selects the secret-file owner's UID/GID; no capabilities are needed.
-FROM debian:bookworm-slim AS runtime
-RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl \
- && rm -rf /var/lib/apt/lists/*
+FROM base AS runtime
 COPY --from=fetch /dist/tunnel-client /usr/local/bin/tunnel-client
 COPY --from=fetch /dist/licenses/ /usr/share/doc/tunnel-client/
 USER 1000:1000
