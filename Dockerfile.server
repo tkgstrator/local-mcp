@@ -1,11 +1,11 @@
-# cargo-chef compiles the dependency graph in its own layer, so editing a
-# source file does not rebuild every crate underneath it.
-#
-# The tag is unpinned on purpose: rust-toolchain.toml pins the toolchain, and
-# rustup inside the image honours it, so pinning here as well would only mean
-# downloading a second toolchain on top of the baked-in one.
+# Central router: no development toolchain or workspace mounts. The build
+# stages and the cache mounts are the same as in Dockerfile; see the notes at
+# the top of that file.
 FROM rust:slim-bookworm AS chef
-RUN cargo install cargo-chef --locked
+RUN --mount=type=cache,id=cargo-registry-index,target=/usr/local/cargo/registry/index \
+    --mount=type=cache,id=cargo-registry-cache,target=/usr/local/cargo/registry/cache \
+    --mount=type=cache,id=cargo-git-db,target=/usr/local/cargo/git/db \
+    cargo install cargo-chef --locked
 WORKDIR /src
 
 FROM chef AS planner
@@ -14,15 +14,26 @@ RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS build
 COPY --from=planner /src/recipe.json recipe.json
-RUN cargo chef cook --release --recipe-path recipe.json
+RUN --mount=type=cache,id=cargo-registry-index,target=/usr/local/cargo/registry/index \
+    --mount=type=cache,id=cargo-registry-cache,target=/usr/local/cargo/registry/cache \
+    --mount=type=cache,id=cargo-git-db,target=/usr/local/cargo/git/db \
+    cargo chef cook --release --recipe-path recipe.json
 COPY . .
-RUN cargo build --release --locked
+RUN --mount=type=cache,id=cargo-registry-index,target=/usr/local/cargo/registry/index \
+    --mount=type=cache,id=cargo-registry-cache,target=/usr/local/cargo/registry/cache \
+    --mount=type=cache,id=cargo-git-db,target=/usr/local/cargo/git/db \
+    cargo build --release --locked
 
-# Central router: no development toolchain or workspace mounts.
 FROM debian:bookworm-slim AS runtime
-RUN apt-get update \
+ARG TARGETARCH
+ARG TARGETVARIANT
+RUN --mount=type=cache,id=apt-cache-debian-bookworm-${TARGETARCH}${TARGETVARIANT},target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,id=apt-lib-debian-bookworm-${TARGETARCH}${TARGETVARIANT},target=/var/lib/apt,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean \
+ && echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' \
+      > /etc/apt/apt.conf.d/keep-cache \
+ && apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates \
- && rm -rf /var/lib/apt/lists/* \
  && groupadd --gid 1000 localmcp \
  && useradd --uid 1000 --gid 1000 --no-create-home localmcp \
  && install -d -o localmcp -g localmcp /workspace /var/lib/local-mcp

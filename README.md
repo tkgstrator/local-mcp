@@ -1,12 +1,101 @@
 # local-mcp
 
-For the native macOS arm64 CLI ZIP and LaunchAgent setup, see
-[macOS CLI](docs/macos-cli.md).
+A filesystem MCP server that speaks **Streamable HTTP**, so it can be added to
+ChatGPT as a custom connector or used by any MCP client. To try it safely on this
+machine, start with [Quick setup](#quick-setup). For the native macOS arm64 CLI
+ZIP and LaunchAgent, see [macOS CLI](docs/macos-cli.md).
 
-A filesystem MCP server that speaks **Streamable HTTP**, so it can be added
-directly to ChatGPT as a custom connector. Drop `compose.yaml` into a repository
-and `docker compose up` puts that repository behind an HTTPS hostname, with
-nothing listening on the host.
+**Contents:** [Quick setup](#quick-setup) · [Multiple filesystem hosts](#multiple-filesystem-hosts) · [Tools](#tools) · [Security model](#security-model) · [Configuration](#configuration) · [OAuth](#oauth) · [Running](#running) (Cloudflare Tunnel, Secure MCP Tunnel, other machines, image, Dev Container, data, several repositories) · [Connecting ChatGPT](#connecting-chatgpt) · [Development](#development) · [License](#license)
+
+## Quick setup
+
+Run from the repository root. Each block is self-contained: it builds (which
+downloads dependencies), then serves on `127.0.0.1` only with shell tools off, in
+its own `mktemp -d` directory with a fresh token. It ignores any exported
+`LOCAL_MCP_*`, checks `/healthz` and an authenticated `initialize`, and on exit
+stops only the process or container it started and deletes only its own directory.
+
+| Mode | How | More |
+| --- | --- | --- |
+| Standalone binary (try/develop) | block 1 below | [Configuration](#configuration), [Development](#development) |
+| Docker child agent | block 2 below | [Multiple filesystem hosts](#multiple-filesystem-hosts) |
+| Central router + children | `compose.server.yaml` and `compose.client.yaml` | [Multiple filesystem hosts](#multiple-filesystem-hosts) |
+| Publish to ChatGPT | `compose.yaml` (mounts the checkout, Docker socket, `~/.ssh`; needs your hostname and `TUNNEL_TOKEN`) | [Running](#running), [Connecting ChatGPT](#connecting-chatgpt) |
+| Prebuilt macOS CLI | release ZIP + LaunchAgent | [macOS CLI](docs/macos-cli.md) |
+
+**1. Standalone binary** (needs `cargo`, a C compiler for bundled SQLite, `curl`, `openssl`). Set `KEEP=1` to keep serving in the foreground after the checks; Ctrl-C stops it and cleans up. Set `PORT=…` if 28080 is taken.
+
+```sh
+(
+set -eu
+for v in $(env | sed -n 's/^\(LOCAL_MCP_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
+cargo build --locked
+d=$(mktemp -d); pid=
+trap 'rc=$?; set +e; [ "$rc" = 0 ] || tail -n 20 "$d/log" 2>/dev/null; [ -z "$pid" ] || kill "$pid" 2>/dev/null; rm -rf "$d"; exit "$rc"' EXIT
+trap 'exit 130' INT TERM
+mkdir "$d/root" "$d/state"; echo hello > "$d/root/hello.txt"
+LOCAL_MCP_TOKEN=$(openssl rand -hex 32); export LOCAL_MCP_TOKEN
+( umask 077; printf 'Authorization: Bearer %s\n' "$LOCAL_MCP_TOKEN" > "$d/auth" )
+port=${PORT:-28080}; url=http://127.0.0.1:$port
+LOCAL_MCP_ROOT=$d/root LOCAL_MCP_STATE_DB=$d/state/oauth.db LOCAL_MCP_BIND=127.0.0.1:$port \
+  LOCAL_MCP_ALLOWED_HOSTS=localhost,127.0.0.1 LOCAL_MCP_ALLOW_EXEC=false \
+  ./target/debug/local-mcp >"$d/log" 2>&1 &
+pid=$!
+for i in $(seq 30); do sleep 1; kill -0 "$pid"; curl -fsS -m 2 "$url/healthz" >/dev/null 2>&1 && break; done
+kill -0 "$pid"; curl -fsS -m 2 "$url/healthz"; echo   # our process must still be alive, not a stranger on the port
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$url/local")
+[ "$code" = 401 ] || { echo "expected HTTP 401 without a token, got $code" >&2; exit 1; }
+out=$(curl -fsS -m 10 "$url/local" -H @"$d/auth" -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}')
+printf '%s\n' "$out" | grep -m1 -o '"protocolVersion":"[^"]*"'
+[ -z "${KEEP:-}" ] || { echo "serving $url/local (header file: $d/auth); Ctrl-C to stop"; wait "$pid"; }
+)
+```
+
+**2. Docker child agent** (needs Docker; the image is the full toolchain image, so the first build is slow). It builds under a dev-only tag (existing `:latest` images and Compose projects are untouched), publishes on loopback only, and mounts only the scratch root read-only, with no socket or credentials. Remove the tag afterwards with `docker rmi local-mcp-client:dev`.
+
+```sh
+(
+set -eu
+for v in $(env | sed -n 's/^\(LOCAL_MCP_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
+docker build -f Dockerfile.client -t local-mcp-client:dev .
+d=$(mktemp -d); cid=
+trap 'rc=$?; set +e; [ "$rc" = 0 ] || { [ -z "$cid" ] || docker logs --tail 20 "$cid" 2>&1; }; [ -z "$cid" ] || docker rm -f "$cid" >/dev/null 2>&1; rm -rf "$d"; exit "$rc"' EXIT
+trap 'exit 130' INT TERM
+mkdir "$d/root"; chmod 755 "$d" "$d/root"; echo hello > "$d/root/hello.txt"
+LOCAL_MCP_TOKEN=$(openssl rand -hex 32); export LOCAL_MCP_TOKEN
+( umask 077; printf 'Authorization: Bearer %s\n' "$LOCAL_MCP_TOKEN" > "$d/auth" )
+port=${PORT:-18890}; url=http://127.0.0.1:$port
+cid=$(docker run --rm -d -p "127.0.0.1:$port:8080" -e LOCAL_MCP_TOKEN \
+  -e LOCAL_MCP_MODE=client -e LOCAL_MCP_HOSTNAME=local-dev \
+  -e LOCAL_MCP_ALLOWED_HOSTS=localhost,127.0.0.1 -e LOCAL_MCP_ALLOW_EXEC=false \
+  -v "$d/root:/home/vscode/app:ro" local-mcp-client:dev)
+for i in $(seq 30); do sleep 1; [ "$(docker inspect -f '{{.State.Running}}' "$cid")" = true ]; curl -fsS -m 2 "$url/healthz" >/dev/null 2>&1 && break; done
+[ "$(docker inspect -f '{{.State.Running}}' "$cid")" = true ]; curl -fsS -m 2 "$url/healthz"; echo
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$url/local")
+[ "$code" = 401 ] || { echo "expected HTTP 401 without a token, got $code" >&2; exit 1; }
+out=$(curl -fsS -m 10 "$url/local" -H @"$d/auth" -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}')
+printf '%s\n' "$out" | grep -m1 -o '"protocolVersion":"[^"]*"'
+[ -z "${KEEP:-}" ] || { echo "serving $url/local (header file: $d/auth); Ctrl-C to stop"; docker wait "$cid" >/dev/null & wait $!; }
+)
+```
+
+Expect `ok`, then `"protocolVersion":"…"`. If a check fails, the block
+exits non-zero and cleans up (block 1 prints the last log lines). Common causes:
+`Address already in use` (set `PORT`); `403` (`Host` not in
+`LOCAL_MCP_ALLOWED_HOSTS`); `401` with a token (stale header or restarted
+server); `LOCAL_MCP_ROOT is unusable` (root must exist); `STATE_DB … inside
+LOCAL_MCP_ROOT` (keep it outside); a Linux uid other than 1000 cannot write a
+mounted workspace (see [Match the uid](#match-the-uid-do-not-chown-the-checkout)).
+
+### Background
+
+For a published deployment, drop `compose.yaml` into a repository and
+`docker compose up` puts that repository behind an HTTPS hostname, with nothing
+listening on the host (see [Running](#running) first).
 
 **Cloudflare Tunnel is the supported way to publish it.** `cloudflared` is in
 the compose file, the hostname settings assume it, and so does the identity
@@ -22,6 +111,7 @@ Rust MCP SDK, which negotiates every protocol revision from `2024-11-05` through
 > through a terminal UI. This one speaks HTTP and has no approval UI, because a
 > sidecar has nobody sitting in front of it. The trade-off that replaces it is
 > described below.
+
 
 ## Multiple filesystem hosts
 
@@ -113,6 +203,8 @@ python3 tests/multi_host.py
 ```
 
 The integration test starts two real child servers with separate temporary roots and a central router. It checks read/write/edit routing, IP aliases, job ownership, concurrent calls, a disconnected child, exec policy and standalone compatibility.
+
+After building the role images as localmcp-server:0.6.0 and localmcp-client:0.6.0, run `python3 tests/docker_roles.py` to verify non-root runtime and central-to-child routing on an isolated Docker network. The test removes its containers, network and config volume on exit.
 
 ## Tools
 
@@ -867,5 +959,3 @@ them, so `wip` will not pass.
 ## License
 
 MIT
-
-After building the role images as localmcp-server:0.6.0 and localmcp-client:0.6.0, run `python3 tests/docker_roles.py` to verify non-root runtime and central-to-child routing on an isolated Docker network. The test removes its containers, network and config volume on exit.

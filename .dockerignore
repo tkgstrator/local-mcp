@@ -10,7 +10,7 @@ target
 !.env.example
 *.log
 .DS_Store
-Dockerfile
+Dockerfile*
 .dockerignore
 README.md
 CHANGELOG.md

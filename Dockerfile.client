@@ -1,4 +1,20 @@
-# Child agent runtime. Retains the standalone development tools.
+# Child agent runtime: the standalone Dockerfile with LOCAL_MCP_MODE=client
+# added, so it keeps the development tools. Keep the two in step
+# (`diff Dockerfile Dockerfile.client`).
+#
+# Build caches, shared by every Dockerfile in the repository:
+#
+# - apt: /var/cache/apt and /var/lib/apt are cache mounts, so neither the
+#   package archive nor the lists end up in a layer. The id names the
+#   distribution and the target architecture: lists and .debs from Debian and
+#   Ubuntu, or from amd64 and arm64, must never be served to one another.
+#   docker-clean is removed first, or it would delete every downloaded .deb and
+#   leave the archive cache empty.
+# - cargo: only the download caches (registry index, .crate archives, git db)
+#   are mounted. Extracted sources and target/ stay in the layers, so the
+#   `cargo chef cook` layer still carries compiled dependencies that the final
+#   `cargo build` reuses, even on a builder whose cache mounts start empty.
+#
 # cargo-chef compiles the dependency graph in its own layer, so editing a
 # source file does not rebuild every crate underneath it.
 #
@@ -6,7 +22,10 @@
 # rustup inside the image honours it, so pinning here as well would only mean
 # downloading a second toolchain on top of the baked-in one.
 FROM rust:slim-bookworm AS chef
-RUN cargo install cargo-chef --locked
+RUN --mount=type=cache,id=cargo-registry-index,target=/usr/local/cargo/registry/index \
+    --mount=type=cache,id=cargo-registry-cache,target=/usr/local/cargo/registry/cache \
+    --mount=type=cache,id=cargo-git-db,target=/usr/local/cargo/git/db \
+    cargo install cargo-chef --locked
 WORKDIR /src
 
 FROM chef AS planner
@@ -15,9 +34,15 @@ RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS build
 COPY --from=planner /src/recipe.json recipe.json
-RUN cargo chef cook --release --recipe-path recipe.json
+RUN --mount=type=cache,id=cargo-registry-index,target=/usr/local/cargo/registry/index \
+    --mount=type=cache,id=cargo-registry-cache,target=/usr/local/cargo/registry/cache \
+    --mount=type=cache,id=cargo-git-db,target=/usr/local/cargo/git/db \
+    cargo chef cook --release --recipe-path recipe.json
 COPY . .
-RUN cargo build --release --locked
+RUN --mount=type=cache,id=cargo-registry-index,target=/usr/local/cargo/registry/index \
+    --mount=type=cache,id=cargo-registry-cache,target=/usr/local/cargo/registry/cache \
+    --mount=type=cache,id=cargo-git-db,target=/usr/local/cargo/git/db \
+    cargo build --release --locked
 
 # BuildKit pulls each of these for the platform being built, so the binaries
 # copied out of them are already the right architecture and the Dockerfile
@@ -30,7 +55,7 @@ RUN cargo build --release --locked
 # given at the top of the file.
 FROM ghcr.io/astral-sh/uv:0.12.6 AS uv
 FROM oven/bun:1.4.0-slim AS bun
-FROM node:24.19.0-bookworm-slim AS node
+FROM node:24.22.1-bookworm-slim AS node
 FROM rust:slim-bookworm AS rust
 FROM tailscale/tailscale:v1.102.3 AS tailscale
 
@@ -42,20 +67,22 @@ FROM tailscale/tailscale:v1.102.3 AS tailscale
 # 3.0.6 rather than dev-ubuntu24.04: same contents, but a tag that cannot move
 # under a rebuild.
 FROM mcr.microsoft.com/devcontainers/base:3.0.6-ubuntu24.04 AS runtime
+ARG TARGETARCH
+ARG TARGETVARIANT
 
-# The lists and the package archive live in cache mounts rather than in the
-# layer, so a rebuild re-uses them and neither ends up in the image.
-#
 # Neither gh nor docker has a package in Ubuntu, so both upstream repositories
-# go in before the lists are refreshed a second time. Only the docker client
-# is installed: the daemon is expected to be somebody else's, reached through
-# a mounted /var/run/docker.sock.
+# go in before the lists are refreshed. Only the docker client is installed:
+# the daemon is expected to be somebody else's, reached through a mounted
+# /var/run/docker.sock.
 #
 # Everything else here is what the base does not already carry, and
 # build-essential is what pulls in gcc, g++ and make.
-RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
-    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
-    install -m 0755 -d /etc/apt/keyrings \
+RUN --mount=type=cache,id=apt-cache-ubuntu-noble-${TARGETARCH}${TARGETVARIANT},target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,id=apt-lib-ubuntu-noble-${TARGETARCH}${TARGETVARIANT},target=/var/lib/apt,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean \
+ && echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' \
+      > /etc/apt/apt.conf.d/keep-cache \
+ && install -m 0755 -d /etc/apt/keyrings \
  && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
       -o /etc/apt/keyrings/githubcli.gpg \
  && curl -fsSL https://download.docker.com/linux/ubuntu/gpg \
@@ -121,7 +148,13 @@ ENV RUSTUP_HOME=/usr/local/rustup \
 # Both of these are Python, so uv installs them against the interpreter above
 # rather than dragging a system one in behind them. hf_transfer is the faster
 # download path; it only takes effect once HF_HUB_ENABLE_HF_TRANSFER is set.
-RUN uv python install 3.13 --default \
+#
+# uv's download and wheel cache is a cache mount, so it never lands in a layer.
+# UV_LINK_MODE=copy (this step only) makes the tool environments real copies
+# rather than links into a cache that is gone once the step ends.
+RUN --mount=type=cache,id=uv-${TARGETARCH}${TARGETVARIANT},target=/root/.cache/uv \
+    export UV_LINK_MODE=copy \
+ && uv python install 3.13 --default \
  && uv tool install git-filter-repo \
  && uv tool install "huggingface_hub[cli,hf_transfer]" \
  && chown -R vscode:vscode /usr/local/share/uv
